@@ -80,20 +80,39 @@ function validHost(host) {
   return net.isIP(host) !== 0 || HOSTNAME.test(host);
 }
 
+function tcpCheck(host) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const attempt = (ports) => {
+      if (!ports.length) return resolve(null);
+      const s = net.connect({ host, port: ports[0], timeout: 2000 });
+      s.once("connect", () => { s.destroy(); resolve(`TCP ${ports[0]} reachable, ${Date.now() - start} ms`); });
+      s.once("timeout", () => { s.destroy(); attempt(ports.slice(1)); });
+      s.once("error", () => { s.destroy(); attempt(ports.slice(1)); });
+    };
+    attempt([443, 80]);
+  });
+}
+
 app.post("/", (req, res) => {
   const host = String(req.body.host || "").trim();
   if (!host) {
     return res.status(400).type("html").send(page("Host is required.", null));
   }
-  if (!validHost(host)) {
+  if (!(net.isIP(host) || HOSTNAME.test(host))) {
     return res.status(400).type("html").send(page("Enter a valid hostname or IP address.", null));
   }
-  execFile("ping", ["-c", "1", "-W", "2", "--", host], { timeout: 4000 }, (err, stdout, stderr) => {
-    const detail = (stdout || stderr || (err && err.message) || "no reply").slice(0, 800);
-    const status = err ? "down" : "up";
-    res.type("html").send(page(null, { host, status, detail }));
-  });
+  const done = (status, detail) =>
+    res.type("html").send(page(null, { host, status, detail: String(detail).slice(0, 800) }));
+  try {
+    execFile("ping", ["-c", "1", "-W", "2", "--", host], { timeout: 4000 }, (err, stdout, stderr) => {
+      done(err ? "down" : "up", stdout || stderr || (err && err.message) || "no reply");
+    });
+  } catch (e) {
+    tcpCheck(host).then((r) => done(r ? "up" : "down", r || "no reply (ping unavailable here; TCP 443/80 checked)"));
+  }
 });
+
 
 const port = Number(process.env.PORT || 3000);
 app.listen(port, "0.0.0.0", () => {
